@@ -45,6 +45,9 @@ class Settings:
     stats_panel: bool = True     # yan boşluklara CPU/RAM/GPU paneli
     loop_seconds: float = 6.0    # duraklamada döngüde oynatılacak son saniyeler
     pause_video_in_fullscreen: bool = True
+    pinned_clip: str = ""        # doluysa LCD canlı yerine bu kaydedilmiş klibi sürekli oynatır
+    auto_save_clips: bool = True # oyunda döngüye geçince o 6 saniyeyi klip olarak kaydet
+    max_clips: int = 200
     we_dir: str = str(DEFAULT_WE)
     monitor: str = "Monitor0"
     extra: dict = field(default_factory=dict)
@@ -101,8 +104,11 @@ def _jpeg(img, quality: int) -> bytes:
 
 
 class Engine:
-    def __init__(self, settings: Settings, on_status: Callable[[str], None] | None = None):
+    def __init__(self, settings: Settings, on_status: Callable[[str], None] | None = None,
+                 clips_root: Path | None = None):
         self.s = settings
+        self.clips_root = clips_root or Path.cwd() / "klipler"
+        self._last_auto_save: tuple[str, float] = ("", 0.0)
         self.on_status = on_status or (lambda _m: None)
         self.lcd = ThermalrightLcd(*LCD_SIZE)
         self.ffmpeg = find_ffmpeg()
@@ -122,7 +128,8 @@ class Engine:
         self._bg = None
         self._accent = (90, 200, 255)
         self._style_at = 0.0
-        self._loop: deque[bytes] = deque(maxlen=max(1, int(settings.fps * settings.loop_seconds)))
+        # (zaman, jpeg) — kaynak kare hızı değişken olduğu için zaman damgasıyla tutulur
+        self._loop: deque[tuple[float, bytes]] = deque(maxlen=max(10, int(60 * settings.loop_seconds)))
 
     # -- dış arayüz ------------------------------------------------------------
     def start(self):
@@ -182,16 +189,78 @@ class Engine:
     def _emit(self, img: Image.Image, record: bool = True):
         center = self._center(img)
         if record:
-            self._loop.append(_jpeg(center, 90))
+            now = time.monotonic()
+            self._loop.append((now, _jpeg(center, 90)))
+            while self._loop and now - self._loop[0][0] > self.s.loop_seconds:
+                self._loop.popleft()
         self.lcd.send_jpeg(_jpeg(self._compose(center), self.s.jpeg_quality))
+
+    # -- klipler ---------------------------------------------------------------------
+    def _loop_frames(self) -> tuple[list[bytes], float]:
+        """Tampondaki kareler ve gerçek (kaydedildiği) kare hızı."""
+        items = list(self._loop)
+        if len(items) < 2:
+            return [b for _t, b in items], float(self.s.fps)
+        span = items[-1][0] - items[0][0]
+        fps = (len(items) - 1) / span if span > 0 else float(self.s.fps)
+        return [b for _t, b in items], max(1.0, min(60.0, fps))
+
+    def save_current_clip(self, auto: bool = False):
+        """Döngü tamponundaki son saniyeleri klip olarak diske kaydeder."""
+        from . import clips
+
+        frames, fps = self._loop_frames()
+        if len(frames) < 5 or len(frames) / fps < 1.0:  # 1 saniyeden kısa kayıt anlamsız
+            return None
+        title = self.current.title if self.current else "klip"
+        clip = clips.save(self.clips_root, frames, title, round(fps), self._fill, self._accent,
+                          str(self.current.file) if self.current else "", auto)
+        clips.prune(self.clips_root, self.s.max_clips, protect=self.s.pinned_clip)
+        if clip:
+            log.info("klip kaydedildi: %s (%d kare)", clip.name, clip.frame_count)
+        return clip
+
+    def _play_clip(self, name: str):
+        """Sabitlenmiş klibi, sabitleme kalkana dek döngüde oynatır (paneller canlı)."""
+        from . import clips
+
+        clip = clips.get(self.clips_root, name)
+        if clip is None:
+            log.warning("sabit klip bulunamadı: %s; canlıya dönülüyor", name)
+            self.s.pinned_clip = ""
+            return
+        frames = clips.frames(clip)
+        self._fill, self._accent, self._bg = clip.fill, clip.accent, None
+        self._set_status(f"Klip: {clip.title} ({time.strftime('%d.%m %H:%M', time.localtime(clip.created))})")
+        interval = 1.0 / max(1, clip.fps)
+        i, last_check = 0, 0.0
+        while not self._stop.is_set() and not self._resync.is_set() and self.s.pinned_clip == name:
+            t = time.monotonic()
+            center = Image.open(io.BytesIO(frames[i % len(frames)])).convert("RGB")
+            self.lcd.send_jpeg(_jpeg(self._compose(center), self.s.jpeg_quality))
+            i += 1
+            if t - last_check > 2:
+                last_check = t
+                if trcc_running():
+                    return
+            time.sleep(max(0.0, interval - (time.monotonic() - t)))
 
     def _replay(self, until: Callable[[], bool], why: str):
         """Döngü tamponundaki son saniyeleri, koşul sağlanana dek tekrar oynatır."""
-        frames = list(self._loop)
+        frames, fps = self._loop_frames()
         if not frames:
             return
+        if why == "tam ekran" and self.s.auto_save_clips and self.current:
+            # aynı arka plan için 5 dakikada bir kez otomatik kaydet
+            src, at = self._last_auto_save
+            if src != str(self.current.file) or time.monotonic() - at > 300:
+                self._last_auto_save = (str(self.current.file), time.monotonic())
+                try:
+                    self.save_current_clip(auto=True)
+                except Exception:  # noqa: BLE001
+                    log.exception("klip kaydedilemedi")
         self._set_status(f"Döngü ({why}): {self.current.title if self.current else ''}")
-        interval = 1.0 / max(1, self.s.fps)
+        interval = 1.0 / fps  # kaydedildiği hızda oynat
         i, last_check = 0, 0.0
         while not self._stop.is_set() and not self._resync.is_set():
             t = time.monotonic()
@@ -222,6 +291,12 @@ class Engine:
                 if self.lcd.dev is None:
                     self.lcd.open()
                     log.info("LCD bağlandı, seri %s", self.lcd.serial)
+                if self.s.pinned_clip:
+                    self._close_window()
+                    self._resync.clear()
+                    self._play_clip(self.s.pinned_clip)
+                    self._style_at = 0.0
+                    continue
                 sel = current_selection(Path(self.s.we_dir), self.s.monitor)
                 if sel is None:
                     self._set_status("Wallpaper Engine seçimi okunamadı")

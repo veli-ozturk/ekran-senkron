@@ -80,7 +80,27 @@ def main():
         except NameError:
             pass
 
-    engine = Engine(settings, on_status)
+    engine = Engine(settings, on_status, clips_root=app_dir() / "klipler")
+
+    def pin_clip(name: str):
+        settings.pinned_clip = name
+        save_settings(settings)
+        engine.resync()
+
+    def unpin_clip():
+        settings.pinned_clip = ""
+        save_settings(settings)
+        engine.resync()
+
+    def open_clips(_icon=None, _item=None):
+        from .picker import open_picker
+        open_picker(root_dir=engine.clips_root, pinned=lambda: settings.pinned_clip, on_pin=pin_clip,
+                    on_unpin=unpin_clip, on_save_now=engine.save_current_clip)
+
+    def save_now(_icon, _item):
+        clip = engine.save_current_clip()
+        if clip and tray.HAS_NOTIFICATION:
+            tray.notify(f"Klip kaydedildi: {clip.title}", APP)
 
     def set_mode(mode, fill=None):
         def _f(_icon, _item):
@@ -120,6 +140,11 @@ def main():
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Şimdi senkronla", lambda _i, _t: engine.resync(), default=True),
         pystray.MenuItem("Duraklat", toggle_pause, checked=lambda _i: engine.paused),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Klipler…", open_clips),
+        pystray.MenuItem("Şu anki 6 saniyeyi kaydet", save_now),
+        pystray.MenuItem("Canlıya dön", lambda _i, _t: unpin_clip(), visible=lambda _i: bool(settings.pinned_clip)),
+        pystray.Menu.SEPARATOR,
         pystray.MenuItem("LCD görünümü", pystray.Menu(
             pystray.MenuItem("Sığdır (kenar rengi)", set_mode("fit", "edge"), checked=checked("fit", "edge"), radio=True),
             pystray.MenuItem("Sığdır (siyah)", set_mode("fit", "black"), checked=checked("fit", "black"), radio=True),
