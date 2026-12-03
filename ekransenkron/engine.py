@@ -48,6 +48,7 @@ class Settings:
     pinned_clip: str = ""        # doluysa LCD canlı yerine bu kaydedilmiş klibi sürekli oynatır
     auto_save_clips: bool = True # oyunda döngüye geçince o 6 saniyeyi klip olarak kaydet
     max_clips: int = 200
+    auto_save_wallpapers: bool = True  # her yeni arka planın 6 sn'sini bir kez klip olarak kaydet
     we_dir: str = str(DEFAULT_WE)
     monitor: str = "Monitor0"
     extra: dict = field(default_factory=dict)
@@ -109,6 +110,9 @@ class Engine:
         self.s = settings
         self.clips_root = clips_root or Path.cwd() / "klipler"
         self._last_auto_save: tuple[str, float] = ("", 0.0)
+        self._live_since = 0.0          # şimdiki arka plan ne zamandır canlı oynuyor
+        self._saved_sources: set[str] | None = None  # klibi olan arka planlar (ilk kullanımda yüklenir)
+        self._saving = False
         self.on_status = on_status or (lambda _m: None)
         self.lcd = ThermalrightLcd(*LCD_SIZE)
         self.ffmpeg = find_ffmpeg()
@@ -193,12 +197,13 @@ class Engine:
             self._loop.append((now, _jpeg(center, 90)))
             while self._loop and now - self._loop[0][0] > self.s.loop_seconds:
                 self._loop.popleft()
+            self._maybe_auto_save_wallpaper(now)
         self.lcd.send_jpeg(_jpeg(self._compose(center), self.s.jpeg_quality))
 
     # -- klipler ---------------------------------------------------------------------
     def _loop_frames(self) -> tuple[list[bytes], float]:
         """Tampondaki kareler ve gerçek (kaydedildiği) kare hızı."""
-        items = list(self._loop)
+        items = list(self._loop.copy())  # copy() C düzeyinde tek adım: başka iş parçacığından güvenli
         if len(items) < 2:
             return [b for _t, b in items], float(self.s.fps)
         span = items[-1][0] - items[0][0]
@@ -219,6 +224,36 @@ class Engine:
         if clip:
             log.info("klip kaydedildi: %s (%d kare)", clip.name, clip.frame_count)
         return clip
+
+    def _restart_recording(self):
+        """Tamponu boşalt ve 'canlı oynuyor' sayacını sıfırla (yeni arka plan / araya giren döngü)."""
+        self._loop.clear()
+        self._live_since = time.monotonic()
+
+    def _maybe_auto_save_wallpaper(self, now: float):
+        """Yeni arka plan ~3 sn açılış + 6 sn oynadıktan sonra, daha önce kaydedilmediyse klibini kaydet."""
+        if not self.s.auto_save_wallpapers or self._saving or self.current is None:
+            return
+        if now - self._live_since < 3.0 + self.s.loop_seconds:
+            return
+        src = str(self.current.file)
+        if self._saved_sources is None:
+            from . import clips
+            self._saved_sources = {c.source for c in clips.list_clips(self.clips_root)}
+        if src in self._saved_sources:
+            return
+        self._saved_sources.add(src)
+        self._saving = True
+
+        def _bg():
+            try:
+                self.save_current_clip(auto=True)
+            except Exception:  # noqa: BLE001
+                log.exception("arka plan klibi kaydedilemedi")
+            finally:
+                self._saving = False
+
+        threading.Thread(target=_bg, name="klip-kayit", daemon=True).start()
 
     def _play_clip(self, name: str):
         """Sabitlenmiş klibi, sabitleme kalkana dek döngüde oynatır (paneller canlı)."""
@@ -296,6 +331,7 @@ class Engine:
                     self._resync.clear()
                     self._play_clip(self.s.pinned_clip)
                     self._style_at = 0.0
+                    self._restart_recording()
                     continue
                 sel = current_selection(Path(self.s.we_dir), self.s.monitor)
                 if sel is None:
@@ -303,7 +339,7 @@ class Engine:
                     self._wait(5)
                     continue
                 if self.current is None or sel.file != self.current.file:
-                    self._loop.clear()
+                    self._restart_recording()
                     self._style_at = 0.0
                 self.current = sel
                 self._resync.clear()
@@ -392,6 +428,7 @@ class Engine:
                     self._replay(lambda: cap.latest(seq)[0] is not None or self._selection_changed(sel)
                                  or trcc_running(), "Wallpaper Engine duraklatıldı")
                     self._set_status(f"LCD (canlı): {sel.title}")
+                    self._restart_recording()
                     last_frame_at = time.monotonic()
                 if cap.closed.is_set() or not wewindow.find_window():
                     log.info("WE penceresi kapandı; yeniden açılacak")
@@ -405,6 +442,7 @@ class Engine:
                     self._replay(lambda: not fullscreen_active() or self._selection_changed(sel) or trcc_running(),
                                  "tam ekran")
                     self._set_status(f"LCD (canlı): {sel.title}")
+                    self._restart_recording()
                     seq, last_frame_at = cap.latest(seq)[1], time.monotonic()
                 if now - last_check >= self.s.check_seconds:
                     last_check = now
@@ -473,6 +511,7 @@ class Engine:
                         proc.kill()
                         self._replay(lambda: not fullscreen_active() or self._selection_changed(sel)
                                      or trcc_running(), "tam ekran")
+                        self._restart_recording()
                         return
                     if self._selection_changed(sel) or trcc_running():
                         return

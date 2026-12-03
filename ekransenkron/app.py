@@ -97,6 +97,10 @@ def main():
         open_picker(root_dir=engine.clips_root, pinned=lambda: settings.pinned_clip, on_pin=pin_clip,
                     on_unpin=unpin_clip, on_save_now=engine.save_current_clip)
 
+    def toggle_auto_wall(_icon, _item):
+        settings.auto_save_wallpapers = not settings.auto_save_wallpapers
+        save_settings(settings)
+
     def save_now(_icon, _item):
         clip = engine.save_current_clip()
         if clip and tray.HAS_NOTIFICATION:
@@ -143,6 +147,8 @@ def main():
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Klipler…", open_clips),
         pystray.MenuItem("Şu anki 6 saniyeyi kaydet", save_now),
+        pystray.MenuItem("Her arka planı otomatik kaydet", toggle_auto_wall,
+                         checked=lambda _i: settings.auto_save_wallpapers),
         pystray.MenuItem("Canlıya dön", lambda _i, _t: unpin_clip(), visible=lambda _i: bool(settings.pinned_clip)),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("LCD görünümü", pystray.Menu(
