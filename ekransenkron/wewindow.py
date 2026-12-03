@@ -1,4 +1,4 @@
-"""Wallpaper Engine'e arka planı ayrı, görünmez bir pencerede oynatır ve o pencereyi yakalar.
+﻿"""Wallpaper Engine'e arka planı ayrı, görünmez bir pencerede oynatır ve o pencereyi yakalar.
 
 wallpaper64.exe -control openWallpaper -file <dosya> -playInWindow <ad> -width W -height H
 Pencere ekran dışına taşınır, görev çubuğundan gizlenir; Windows.Graphics.Capture ile
@@ -26,8 +26,8 @@ except Exception:  # noqa: BLE001
     pass
 
 
-def find_window() -> int:
-    return win32gui.FindWindow(None, WINDOW_NAME)
+def find_window(name: str = WINDOW_NAME) -> int:
+    return win32gui.FindWindow(None, name)
 
 
 def hide_window(h: int, size: tuple[int, int]):
@@ -37,19 +37,20 @@ def hide_window(h: int, size: tuple[int, int]):
                           win32con.SWP_NOACTIVATE | win32con.SWP_FRAMECHANGED)
 
 
-def open_in_window(we_exe: Path, file: Path, size: tuple[int, int], timeout: float = 15) -> int:
+def open_in_window(we_exe: Path, file: Path, size: tuple[int, int], timeout: float = 15,
+                   name: str = WINDOW_NAME) -> int:
     """Arka planı gizli pencerede açar ve tutamacını döndürür (0 = başarısız).
 
     Pencere zaten varsa WE yeni arka planı aynı pencereye yükler (yeni pencere açılmaz,
     ekranda bir şey belirmez); yoksa açılır ve hemen ekran dışına taşınır.
     """
-    existing = find_window()
-    subprocess.Popen([str(we_exe), "-control", "openWallpaper", "-file", str(file), "-playInWindow", WINDOW_NAME,
+    existing = find_window(name)
+    subprocess.Popen([str(we_exe), "-control", "openWallpaper", "-file", str(file), "-playInWindow", name,
                       "-width", str(size[0]), "-height", str(size[1]), "-borderless"],
                      creationflags=CREATE_NO_WINDOW)
     t = time.time()
     while time.time() - t < timeout:
-        h = find_window()
+        h = find_window(name)
         if h:
             try:
                 hide_window(h, size)
@@ -84,8 +85,8 @@ def mute_wallpaper_engine(we_exe: Path | None = None):
         log.debug("ses kapatılamadı: %s", e)
 
 
-def close_window():
-    h = find_window()
+def close_window(name: str = WINDOW_NAME):
+    h = find_window(name)
     if h:
         win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
 

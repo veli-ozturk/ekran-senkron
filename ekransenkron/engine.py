@@ -230,6 +230,25 @@ class Engine:
         self._loop.clear()
         self._live_since = time.monotonic()
 
+    def _flush_short_clip(self):
+        """Arka plan 9 sn dolmadan değiştiyse, elde en az 3 sn varsa onu kaydet (kısa oynayanlar kaçmasın)."""
+        if not self.s.auto_save_wallpapers or self.current is None or self._saving:
+            return
+        frames, fps = self._loop_frames()
+        if len(frames) / fps < 3.0:
+            return
+        src = str(self.current.file)
+        if self._saved_sources is None:
+            from . import clips
+            self._saved_sources = {c.source for c in clips.list_clips(self.clips_root)}
+        if src in self._saved_sources:
+            return
+        self._saved_sources.add(src)
+        try:
+            self.save_current_clip(auto=True)
+        except Exception:  # noqa: BLE001
+            log.exception("kısa klip kaydedilemedi")
+
     def _maybe_auto_save_wallpaper(self, now: float):
         """Yeni arka plan ~3 sn açılış + 6 sn oynadıktan sonra, daha önce kaydedilmediyse klibini kaydet."""
         if not self.s.auto_save_wallpapers or self._saving or self.current is None:
@@ -339,6 +358,7 @@ class Engine:
                     self._wait(5)
                     continue
                 if self.current is None or sel.file != self.current.file:
+                    self._flush_short_clip()
                     self._restart_recording()
                     self._style_at = 0.0
                 self.current = sel
