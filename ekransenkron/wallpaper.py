@@ -54,10 +54,18 @@ def current_selection(we_dir: Path = DEFAULT_WE, monitor: str = "Monitor0") -> S
     blocks = [cfg.get(user)] + [v for k, v in cfg.items() if k != user and isinstance(v, dict)]
     for b in blocks:
         try:
-            sel = b["general"]["wallpaperconfig"]["selectedwallpapers"]
+            wc = b["general"]["wallpaperconfig"]
+            sel = wc["selectedwallpapers"]
         except (TypeError, KeyError):
             continue
-        entry = sel.get(monitor) or next(iter(sel.values()), None)
+        # Monitör bir gruptaysa (klon/yayılma düzeni) geçerli seçim grubun anahtarındadır.
+        key = monitor
+        groups = ((wc.get("profile") or {}).get("groups") or {})
+        for gid, g in groups.items():
+            if monitor in (g or {}).get("monitors", []) and gid in sel:
+                key = gid
+                break
+        entry = sel.get(key) or next(iter(sel.values()), None)
         if entry and entry.get("file"):
             f = Path(entry["file"])
             return Selection(f, f.parent)
