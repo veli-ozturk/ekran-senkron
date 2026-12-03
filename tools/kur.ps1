@@ -1,4 +1,4 @@
-param([string]$Proje = "C:\Users\eeeve\Documents\EkranSenkron")
+param([string]$Proje = (Split-Path $PSScriptRoot -Parent))
 # Ekran Senkron kurulumu (yönetici olarak çalışır).
 $ErrorActionPreference = 'Stop'
 $hedef = Join-Path $Proje 'uygulama'
@@ -13,7 +13,7 @@ if ($t) { Disable-ScheduledTask -TaskName 'TRCCAppStartup' | Out-Null }
 Get-Process TRCC, USBLCD, USBLCDNEW -ErrorAction SilentlyContinue | Stop-Process -Force
 
 # Kullanıcının Başlangıç klasörüne kısayol
-$startup = 'C:\Users\eeeve\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
+$startup = [Environment]::GetFolderPath('Startup')
 $ws = New-Object -ComObject WScript.Shell
 $s = $ws.CreateShortcut("$startup\Ekran Senkron.lnk")
 $s.TargetPath = Join-Path $hedef 'Ekran Senkron.exe'
