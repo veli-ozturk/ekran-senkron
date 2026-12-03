@@ -1,0 +1,5 @@
+hidapi==0.15.0
+pillow==13.0.0
+pystray==0.19.5
+pywin32==312
+watchdog==7.1.1

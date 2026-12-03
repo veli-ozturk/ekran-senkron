@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+# TRCC'den çıkarılan kaynak (üçüncü taraf kodu) ve yedekler depoya girmez
+_inceleme/
+_yedek/
+cache/
+*.log
