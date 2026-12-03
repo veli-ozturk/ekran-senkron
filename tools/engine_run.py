@@ -10,9 +10,13 @@ from ekransenkron.wallpaper import Selection  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 secs = float(sys.argv[1]) if len(sys.argv) > 1 else 20
-if len(sys.argv) > 2:
+if len(sys.argv) > 2 and sys.argv[2] != "-":
     f = Path(sys.argv[2])
     eng.current_selection = lambda *_a, **_k: Selection(f, f.parent)
+if len(sys.argv) > 3:  # "a-b": a. ile b. saniyeler arası tam ekran oyun varmış gibi davran
+    a, b = (float(x) for x in sys.argv[3].split("-"))
+    _t0 = time.time()
+    eng.fullscreen_active = lambda: a <= time.time() - _t0 <= b
 
 e = eng.Engine(eng.Settings())
 print("ffmpeg:", e.ffmpeg)

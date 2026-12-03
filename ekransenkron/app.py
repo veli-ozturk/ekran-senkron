@@ -97,6 +97,17 @@ def main():
     def toggle_pause(_icon, _item):
         engine.set_paused(not engine.paused)
 
+    def toggle_panel(_icon, _item):
+        settings.stats_panel = not settings.stats_panel
+        save_settings(settings)
+        if settings.stats_panel and engine.stats is None:
+            from .stats import Stats
+            engine.stats = Stats()
+        elif not settings.stats_panel and engine.stats is not None:
+            engine.stats.stop()
+            engine.stats = None
+        engine.resync()
+
     def open_log(_icon, _item):
         os.startfile(LOG_FILE)
 
@@ -115,6 +126,7 @@ def main():
             pystray.MenuItem("Sığdır (bulanık)", set_mode("fit", "blur"), checked=checked("fit", "blur"), radio=True),
             pystray.MenuItem("Doldur (kırp)", set_mode("crop"), checked=checked("crop"), radio=True),
         )),
+        pystray.MenuItem("Sistem paneli (CPU/RAM/GPU)", toggle_panel, checked=lambda _i: settings.stats_panel),
         pystray.MenuItem("Günlüğü aç", open_log),
         pystray.MenuItem("Çıkış", quit_app),
     )
