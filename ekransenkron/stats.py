@@ -13,6 +13,21 @@ log = logging.getLogger(__name__)
 HISTORY = 60
 
 
+def cpu_name() -> str:
+    """İşlemcinin kısa adı (ör. 'AMD Ryzen 7 9800X3D 8-Core Processor' → 'Ryzen 7 9800X3D')."""
+    try:
+        import re
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            name = winreg.QueryValueEx(k, "ProcessorNameString")[0]
+        name = re.sub(r"\(R\)|\(TM\)|CPU|Processor|\d+-Core|@.*$", "", name)
+        name = re.sub(r"^(AMD|Intel)\s+", "", name.strip())
+        return re.sub(r"\s+", " ", name).strip()[:22] or "İşlemci"
+    except Exception:  # noqa: BLE001
+        return "İşlemci"
+
+
 @dataclass
 class Snapshot:
     cpu: float = 0.0

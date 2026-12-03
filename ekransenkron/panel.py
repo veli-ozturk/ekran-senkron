@@ -7,7 +7,9 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .stats import Snapshot
+from .stats import Snapshot, cpu_name
+
+_CPU_NAME = cpu_name()
 
 FONT = "C:/Windows/Fonts/bahnschrift.ttf"
 WHITE = (245, 245, 245, 255)
@@ -91,7 +93,7 @@ def _fmt(v, nd=0):
 
 def blocks_for(s: Snapshot) -> tuple[list[Block], list[Block]]:
     left = [
-        Block("CPU", _fmt(s.cpu), "%", "Ryzen 7 9800X3D", s.cpu_hist),
+        Block("CPU", _fmt(s.cpu), "%", _CPU_NAME, s.cpu_hist),
         Block("RAM", _fmt(100 * s.ram_used / s.ram_total if s.ram_total else None), "%",
               f"{s.ram_used:.1f} / {s.ram_total:.0f} GB", s.ram_hist),
     ]
