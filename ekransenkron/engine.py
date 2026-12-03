@@ -31,6 +31,8 @@ class Settings:
     jpeg_quality: int = 88       # durağan kareler (PIL)
     video_q: int = 4             # ffmpeg mjpeg kalitesi (2 en iyi, 31 en kötü)
     check_seconds: float = 2.0
+    live_scenes: bool = True     # sahneleri WE penceresinden canlı yakala
+    mute_we: bool = True         # canlı yakalamada WE sesini kapat (iki kez çalmasın)
     we_dir: str = str(DEFAULT_WE)
     monitor: str = "Monitor0"
     extra: dict = field(default_factory=dict)
@@ -73,6 +75,7 @@ class Engine:
         self._paused = threading.Event()
         self._resync = threading.Event()
         self._thread: threading.Thread | None = None
+        self._cap = None  # açık kalan WE penceresinin yakalayıcısı
         self.status = "başlatılıyor"
         self.current: Selection | None = None
 
@@ -86,6 +89,7 @@ class Engine:
         self._resync.set()
         if self._thread:
             self._thread.join(timeout=5)
+        self._close_window()
         self.lcd.close()
 
     def resync(self):
@@ -110,10 +114,12 @@ class Engine:
         while not self._stop.is_set():
             try:
                 if self._paused.is_set():
+                    self._close_window()
                     self._set_status("Duraklatıldı")
                     self._wait(1)
                     continue
                 if trcc_running():
+                    self._close_window()
                     self.lcd.close()
                     self._set_status("TRCC açık; LCD'yi o kullanıyor (TRCC'yi kapatın)")
                     self._wait(5)
@@ -129,7 +135,10 @@ class Engine:
                 self.current = sel
                 self._resync.clear()
                 if sel.kind == "video" and self.ffmpeg:
+                    self._close_window()
                     self._play_video(sel)
+                elif self.s.live_scenes and self._play_window(sel):
+                    pass
                 else:
                     self._show_still(sel)
             except LcdError as e:
@@ -171,6 +180,84 @@ class Engine:
                 last_check = time.monotonic()
                 if self._selection_changed(sel) or trcc_running():
                     return
+
+    # -- canlı (WE penceresi) -------------------------------------------------------
+    def _play_window(self, sel: Selection) -> bool:
+        """Arka planı gizli bir WE penceresinde oynatıp yakalar. Açılamazsa False."""
+        from PIL import Image
+
+        from . import wewindow
+
+        # Kırp modunda WE doğrudan LCD oranında çizer; sığdır modunda 16:9 çizip sığdırırız.
+        size = LCD_SIZE if self.s.mode == "crop" else (1280, 720)
+        # Pencere açıksa yeni arka plan aynı pencereye yüklenir (ekranda hiçbir şey belirmez).
+        h = wewindow.open_in_window(Path(self.s.we_dir) / "wallpaper64.exe", sel.file, size)
+        if not h:
+            log.warning("WE penceresi açılamadı; durağan görüntüye dönülüyor")
+            self._close_window()
+            return False
+        if self.s.mute_we:
+            wewindow.mute_wallpaper_engine(Path(self.s.we_dir) / "wallpaper64.exe")
+        if self._cap is None or self._cap.hwnd != h or self._cap.closed.is_set():
+            if self._cap is not None:
+                self._cap.stop()
+            self._cap = wewindow.WindowCapture(h)
+        cap = self._cap
+        self._set_status(f"LCD (canlı): {sel.title}")
+        seq, last_jpeg, last_sent = 0, None, 0.0
+        color, color_at = None, 0.0
+        last_check = time.monotonic()
+        interval = 1.0 / max(1, self.s.fps)
+        try:
+            while not self._stop.is_set():
+                frame, seq = cap.latest(seq)
+                now = time.monotonic()
+                if frame is not None:
+                    data, w, hh = frame
+                    img = Image.frombuffer("RGBA", (w, hh), data, "raw", "BGRA", 0, 1).convert("RGB")
+                    if self.s.mode == "crop":
+                        out = img if img.size == LCD_SIZE else fit.cover(img, LCD_SIZE, self.s.focus_x)
+                    elif self.s.fill == "blur":
+                        out = fit.fit_blur(img, LCD_SIZE)
+                    else:
+                        if self.s.fill == "black":
+                            color = (0, 0, 0)
+                        elif color is None or now - color_at > 3:
+                            color, color_at = fit.edge_color(img), now
+                        out = fit.fit_solid(img, LCD_SIZE, color)
+                    last_jpeg = _jpeg(out, self.s.jpeg_quality)
+                    self.lcd.send_jpeg(last_jpeg)
+                    last_sent = now
+                elif last_jpeg is not None and now - last_sent > 0.5:
+                    self.lcd.send_jpeg(last_jpeg)  # WE duraklarsa LCD logoya dönmesin
+                    last_sent = now
+                if cap.closed.is_set() or not wewindow.find_window():
+                    log.info("WE penceresi kapandı; yeniden açılacak")
+                    self._close_window()
+                    return True
+                if self._resync.wait(interval):
+                    return True
+                if now - last_check >= self.s.check_seconds:
+                    last_check = now
+                    if self.s.mute_we:
+                        wewindow.mute_wallpaper_engine()
+                    if trcc_running():
+                        self._close_window()
+                        return True
+                    if self._selection_changed(sel):
+                        return True  # pencere açık kalır; yeni arka plan ona yüklenecek
+        except BaseException:
+            self._close_window()
+            raise
+        return True
+
+    def _close_window(self):
+        from . import wewindow
+
+        if self._cap is not None:
+            self._cap.stop()
+            self._cap = None
+        wewindow.close_window()
 
     # -- video -------------------------------------------------------------------
     def _video_filter(self, sel: Selection) -> str:

@@ -20,6 +20,7 @@ VID, PID = 0x0416, 0x5302
 MAGIC = bytes([0xDA, 0xDB, 0xDC, 0xDD])
 REPORT = 512
 MAX_JPEG = 450_000
+FRAME_GAP = 0.02  # saniye; kare gönderiminden sonra cihaza çözme süresi
 
 
 class LcdError(RuntimeError):
@@ -84,8 +85,9 @@ class ThermalrightLcd:
             for i in range(0, len(data), REPORT):
                 self._write(data[i:i + REPORT])
             # Cihazın yanıtlarını boşalt; okunmayınca kareler gösterilmeyebiliyor.
-            while self.dev.read(REPORT + 1, 20):
-                pass
+            # Cihaz onay göndermez ama JPEG'i çözmek için süreye ihtiyaç duyar; kareler arası
+            # bu boşluk olmadan arka arkaya gelen kareler hiç gösterilmiyor (deneyle bulundu).
+            time.sleep(FRAME_GAP)
 
     def __enter__(self):
         self.open()
