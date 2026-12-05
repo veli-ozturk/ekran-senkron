@@ -109,6 +109,7 @@ class Engine:
                  clips_root: Path | None = None):
         self.s = settings
         self.clips_root = clips_root or Path.cwd() / "klipler"
+        self._we_state = self.clips_root.parent / "we_secim.json"  # klon düzeninde hangi WE kaydı güncel
         self._last_auto_save: tuple[str, float] = ("", 0.0)
         self._live_since = 0.0          # şimdiki arka plan ne zamandır canlı oynuyor
         self._saved_sources: set[str] | None = None  # klibi olan arka planlar (ilk kullanımda yüklenir)
@@ -352,7 +353,7 @@ class Engine:
                     self._style_at = 0.0
                     self._restart_recording()
                     continue
-                sel = current_selection(Path(self.s.we_dir), self.s.monitor)
+                sel = current_selection(Path(self.s.we_dir), self.s.monitor, self._we_state)
                 if sel is None:
                     self._set_status("Wallpaper Engine seçimi okunamadı")
                     self._wait(5)
@@ -388,7 +389,7 @@ class Engine:
     def _selection_changed(self, sel: Selection) -> bool:
         if self._resync.is_set() or self._stop.is_set():
             return True
-        now = current_selection(Path(self.s.we_dir), self.s.monitor)
+        now = current_selection(Path(self.s.we_dir), self.s.monitor, self._we_state)
         return now is not None and now.file != sel.file
 
     # -- durağan -----------------------------------------------------------------

@@ -44,7 +44,52 @@ def config_path(we_dir: Path = DEFAULT_WE) -> Path:
     return we_dir / "config.json"
 
 
-def current_selection(we_dir: Path = DEFAULT_WE, monitor: str = "Monitor0") -> Selection | None:
+_key_state: dict[str, dict] = {}  # durum dosyası yolu -> {"seen": {anahtar: dosya}, "prefer": anahtar}
+
+
+def _pick_key(candidates: dict[str, str], monitor: str, state_path: Path | None) -> str:
+    """Monitörün kendi kaydı ile grubunun kaydı arasından güncel olanı seçer.
+
+    Klon/yayılma düzeninde WE yeni seçimi bazen grup anahtarına, bazen MonitorN'e yazar; öteki
+    eskide kalır ve yapıdan hangisinin geçerli olduğu anlaşılmaz. Bu yüzden en son değişen
+    anahtar kazanır; tercih, yeniden başlatmada kaybolmasın diye diske yazılır.
+    """
+    if len(candidates) == 1:
+        return next(iter(candidates))
+    path = str(state_path) if state_path else ""
+    st = _key_state.get(path)
+    if st is None:
+        st = {"seen": {}, "prefer": ""}
+        if state_path:
+            try:
+                st.update(json.loads(state_path.read_text("utf-8")))
+            except (OSError, ValueError):
+                pass
+        _key_state[path] = st
+    seen = st["seen"]
+    changed = [k for k, f in candidates.items() if k in seen and seen[k] != f]
+    groups = [k for k in candidates if k != monitor]
+    if changed:
+        prefer = next((k for k in changed if k != monitor), changed[0])  # ikisi birden değiştiyse grup
+    elif st.get("prefer") in candidates:
+        prefer = st["prefer"]
+    else:
+        prefer = groups[0]  # ilk görüş: grup (klon/yayılma düzeni)
+    dirty = prefer != st.get("prefer") or any(seen.get(k) != f for k, f in candidates.items())
+    if prefer != st.get("prefer"):
+        log.info("WE seçimi '%s' kaydından okunuyor", prefer)
+    st["prefer"] = prefer
+    seen.update(candidates)
+    if dirty and state_path:
+        try:
+            state_path.write_text(json.dumps(st, ensure_ascii=False, indent=1), "utf-8")
+        except OSError as e:
+            log.debug("seçim durumu yazılamadı: %s", e)
+    return prefer
+
+
+def current_selection(we_dir: Path = DEFAULT_WE, monitor: str = "Monitor0",
+                      state_path: Path | None = None) -> Selection | None:
     try:
         cfg = json.loads(config_path(we_dir).read_text("utf-8-sig"))
     except (OSError, ValueError) as e:
@@ -58,13 +103,15 @@ def current_selection(we_dir: Path = DEFAULT_WE, monitor: str = "Monitor0") -> S
             sel = wc["selectedwallpapers"]
         except (TypeError, KeyError):
             continue
-        # Monitör bir gruptaysa (klon/yayılma düzeni) geçerli seçim grubun anahtarındadır.
-        key = monitor
+        # Monitör bir gruptaysa (klon/yayılma düzeni) seçim grubun ya da monitörün anahtarında olabilir.
+        candidates = {monitor: (sel.get(monitor) or {}).get("file")}
         groups = ((wc.get("profile") or {}).get("groups") or {})
         for gid, g in groups.items():
             if monitor in (g or {}).get("monitors", []) and gid in sel:
-                key = gid
+                candidates[gid] = (sel.get(gid) or {}).get("file")
                 break
+        candidates = {k: f for k, f in candidates.items() if f}
+        key = _pick_key(candidates, monitor, state_path) if candidates else monitor
         entry = sel.get(key) or next(iter(sel.values()), None)
         if entry and entry.get("file"):
             f = Path(entry["file"])
