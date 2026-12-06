@@ -110,7 +110,6 @@ class Engine:
         self.s = settings
         self.clips_root = clips_root or Path.cwd() / "klipler"
         self._we_state = self.clips_root.parent / "we_secim.json"  # klon düzeninde hangi WE kaydı güncel
-        self._last_auto_save: tuple[str, float] = ("", 0.0)
         self._live_since = 0.0          # şimdiki arka plan ne zamandır canlı oynuyor
         self._saved_sources: set[str] | None = None  # klibi olan arka planlar (ilk kullanımda yüklenir)
         self._saving = False
@@ -238,17 +237,23 @@ class Engine:
         frames, fps = self._loop_frames()
         if len(frames) / fps < 3.0:
             return
+        if not self._claim_source():
+            return
+        try:
+            self.save_current_clip(auto=True)
+        except Exception:  # noqa: BLE001
+            log.exception("kısa klip kaydedilemedi")
+
+    def _claim_source(self) -> bool:
+        """Şimdiki arka planın otomatik klibi yoksa onu 'kaydedildi' say ve True döndür."""
         src = str(self.current.file)
         if self._saved_sources is None:
             from . import clips
             self._saved_sources = {c.source for c in clips.list_clips(self.clips_root)}
         if src in self._saved_sources:
-            return
+            return False
         self._saved_sources.add(src)
-        try:
-            self.save_current_clip(auto=True)
-        except Exception:  # noqa: BLE001
-            log.exception("kısa klip kaydedilemedi")
+        return True
 
     def _maybe_auto_save_wallpaper(self, now: float):
         """Yeni arka plan ~3 sn açılış + 6 sn oynadıktan sonra, daha önce kaydedilmediyse klibini kaydet."""
@@ -256,13 +261,8 @@ class Engine:
             return
         if now - self._live_since < 3.0 + self.s.loop_seconds:
             return
-        src = str(self.current.file)
-        if self._saved_sources is None:
-            from . import clips
-            self._saved_sources = {c.source for c in clips.list_clips(self.clips_root)}
-        if src in self._saved_sources:
+        if not self._claim_source():
             return
-        self._saved_sources.add(src)
         self._saving = True
 
         def _bg():
@@ -306,10 +306,8 @@ class Engine:
         if not frames:
             return
         if why == "tam ekran" and self.s.auto_save_clips and self.current:
-            # aynı arka plan için 5 dakikada bir kez otomatik kaydet
-            src, at = self._last_auto_save
-            if src != str(self.current.file) or time.monotonic() - at > 300:
-                self._last_auto_save = (str(self.current.file), time.monotonic())
+            # her arka plan için yalnız bir otomatik klip (elle kayıt serbest)
+            if self._claim_source():
                 try:
                     self.save_current_clip(auto=True)
                 except Exception:  # noqa: BLE001
