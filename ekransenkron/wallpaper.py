@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,6 +89,70 @@ def _pick_key(candidates: dict[str, str], monitor: str, state_path: Path | None)
     return prefer
 
 
+_playlist_cache: dict[str, tuple[float, dict[str, str]]] = {}
+
+
+def _read_playlist_state(path: Path) -> dict[str, str]:
+    """bin/playliststate.bin: anahtar (Monitor0 / grup) -> çalma listesinin şu an oynattığı dosya.
+
+    Biçim (PLPV0005, küçük sonlu): str "PLPV0005", u32, str "wallpaperconfig", u32 kayıt sayısı;
+    her kayıt: str anahtar, u32 sıra, str şimdiki dosya, u32, u32 öğe sayısı, öğeler (str + u32).
+    str = u32 uzunluk + UTF-8 bayt.
+    """
+    b = path.read_bytes()
+    o = 0
+
+    def u32() -> int:
+        nonlocal o
+        v = struct.unpack_from("<I", b, o)[0]
+        o += 4
+        return v
+
+    def s() -> str:
+        nonlocal o
+        n = u32()
+        if n > len(b) - o:
+            raise ValueError("bozuk uzunluk")
+        v = b[o:o + n].decode("utf-8")
+        o += n
+        return v
+
+    if not s().startswith("PLPV"):
+        raise ValueError("tanınmayan biçim")
+    u32()
+    s()
+    out = {}
+    for _ in range(u32()):
+        key, _idx, cur, _z, count = s(), u32(), s(), u32(), u32()
+        for _i in range(count):
+            s()
+            u32()
+        if cur:
+            out[key] = cur
+    return out
+
+
+def _playlist_current(we_dir: Path, cfg_path: Path) -> dict[str, str]:
+    """Çalma listesi durumu config.json'dan yeniyse onun kayıtlarını döndürür (değilse boş)."""
+    p = we_dir / "bin" / "playliststate.bin"
+    try:
+        mtime = p.stat().st_mtime
+        if mtime < cfg_path.stat().st_mtime:  # kullanıcı sonradan elle seçim yaptı
+            return {}
+    except OSError:
+        return {}
+    cached = _playlist_cache.get(str(p))
+    if cached and cached[0] == mtime:
+        return cached[1]
+    try:
+        data = _read_playlist_state(p)
+    except (OSError, ValueError, struct.error, UnicodeDecodeError) as e:
+        log.debug("playliststate.bin okunamadı: %s", e)
+        data = {}
+    _playlist_cache[str(p)] = (mtime, data)
+    return data
+
+
 def current_selection(we_dir: Path = DEFAULT_WE, monitor: str = "Monitor0",
                       state_path: Path | None = None) -> Selection | None:
     try:
@@ -112,6 +177,13 @@ def current_selection(we_dir: Path = DEFAULT_WE, monitor: str = "Monitor0",
                 break
         candidates = {k: f for k, f in candidates.items() if f}
         key = _pick_key(candidates, monitor, state_path) if candidates else monitor
+        # Çalma listesi arka planı değiştirince WE config.json'a yazmaz; güncel dosya playliststate.bin'de.
+        played = _playlist_current(we_dir, config_path(we_dir))
+        my_keys = [key, monitor] + [g for g, v in groups.items() if monitor in (v or {}).get("monitors", [])]
+        hit = next((played[k] for k in my_keys if k in played), None)
+        if hit:
+            f = Path(hit)
+            return Selection(f, f.parent)
         entry = sel.get(key) or next(iter(sel.values()), None)
         if entry and entry.get("file"):
             f = Path(entry["file"])
